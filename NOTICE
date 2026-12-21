@@ -1,0 +1,8 @@
+Stackweaver MCP Server
+Copyright (c) 2026 VH & Co BV
+
+This product is licensed under Apache License 2.0 (see LICENSE).
+
+It is a client of the Stackweaver API. It does not link the Business Source
+License 1.1 components of the Stackweaver project (github.com/michielvha/stackweaver/core);
+its third-party dependencies are listed in go.mod and the published SBOM.
