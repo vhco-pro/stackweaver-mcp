@@ -1,0 +1,77 @@
+name: Release
+
+# The Stackweaver MCP server ships as binaries only, no image: for each version tag this writes
+# the changelog and GitHub Release, then builds the six release archives (linux, darwin and
+# windows on amd64 and arm64) with scripts/release/mcp-binaries.sh, which the monorepo syncs
+# here, attests their build provenance and attaches them with SHA256SUMS.
+
+on:
+  push:
+    tags:
+      - '*.*.*'
+
+permissions: {}
+
+jobs:
+  changelog:
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Changelog & GitHub Release
+        uses: michielvha/changelog-release-action@81984f615bdcb8f88bbf92f49cae8d70f0fce099 # main snapshot 2026-05-23
+        with:
+          version: ${{ github.ref_name }}
+
+  binaries:
+    needs: changelog
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      # backend/go.mod requires the private core module; the server links none of it, but the
+      # module graph is resolved through it.
+      - name: Mint monorepo read token
+        id: monorepo-token
+        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        with:
+          app-id: ${{ secrets.MONOREPO_READER_APP_ID }}
+          private-key: ${{ secrets.MONOREPO_READER_PRIVATE_KEY }}
+          owner: michielvha
+          repositories: stackweaver
+
+      - name: Set up Go
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: backend/go.mod
+          cache: false
+
+      - name: Build the release archives
+        env:
+          MONOREPO_TOKEN: ${{ steps.monorepo-token.outputs.token }}
+          VERSION: ${{ github.ref_name }}
+          GOPRIVATE: github.com/michielvha/*
+        run: |
+          printf "machine github.com\nlogin x-access-token\npassword %s\n" "$MONOREPO_TOKEN" > "$HOME/.netrc"
+          chmod 600 "$HOME/.netrc"
+          bash scripts/release/mcp-binaries.sh "$VERSION" dist
+          rm -f "$HOME/.netrc"
+
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: dist/stackweaver-mcp_*
+
+      - name: Attach to the GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ github.ref_name }}
+        run: gh release upload "$VERSION" dist/stackweaver-mcp_* dist/SHA256SUMS --clobber
