@@ -35,7 +35,25 @@ jobs:
           fetch-depth: 0
           token: ${{ steps.app-token.outputs.token }}
 
+      - name: Check release inputs
+        id: release-inputs
+        shell: bash
+        run: |
+          if [[ ! -f backend/go.mod && ! -d backend/cmd/mcp && ! -f scripts/release/mcp-binaries.sh ]]; then
+            echo "Tagging did not run. The first MCP source and build inputs have not been published." >> "$GITHUB_STEP_SUMMARY"
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          if [[ ! -f backend/go.mod || ! -d backend/cmd/mcp || ! -f scripts/release/mcp-binaries.sh ]]; then
+            echo "::error::The MCP release requires backend/go.mod, backend/cmd/mcp, and scripts/release/mcp-binaries.sh."
+            exit 1
+          fi
+
+          echo "ready=true" >> "$GITHUB_OUTPUT"
+
       - name: Tag with GitVersion
+        if: steps.release-inputs.outputs.ready == 'true'
         uses: michielvha/gitversion-tag-action@8cf5869816cf71437052ac97d086e00526bf2d89 # v7.0.4
         with:
           configFilePath: 'gitversion.yml'

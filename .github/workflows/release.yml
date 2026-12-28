@@ -37,8 +37,7 @@ jobs:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      # backend/go.mod requires the private core module; the server links none of it, but the
-      # module graph is resolved through it.
+      # Release builds resolve private Go dependencies in the module graph.
       - name: Mint monorepo read token
         id: monorepo-token
         uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
