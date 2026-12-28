@@ -15,8 +15,6 @@ The read-only MCP server for the [Stackweaver](https://stackweaver.sh) DevOps pl
 
 </div>
 
-This is the public release repository for the Stackweaver MCP server. It is published from the Stackweaver source tree on every release. See the [release sync architecture](https://stackweaver.sh/docs/security/sync-architecture) for how releases are built, signed, and mirrored here.
-
 ## Overview
 
 `stackweaver-mcp` runs on your machine and connects an MCP host, such as an AI coding assistant, to a Stackweaver installation over stdio. It offers one read-only tool for each read the installed Stackweaver API marks for AI use: workspaces, runs, drift, plan changes, logs, Ansible inventories and jobs. It sends only reads, with a `tfe-` token you provide, and sees only what that token may read.
