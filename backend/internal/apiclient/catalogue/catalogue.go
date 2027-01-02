@@ -30,8 +30,16 @@ const (
 	OffsetPagination = "offset"
 )
 
-// EffectRead is the effect of every operation in format 1.
-const EffectRead = "read"
+// Effects. A client refuses to run an operation whose effect it does not know.
+const (
+	// EffectRead is a GET.
+	EffectRead = "read"
+	// EffectWrite changes something that the same kind of call can change back (#951).
+	EffectWrite = "write"
+	// EffectDestructive deletes, discards, stops or overrides something no call restores; a
+	// client sends it only with an explicit confirmation (#951).
+	EffectDestructive = "destructive"
+)
 
 // Scopes of an MCP entry.
 const (
@@ -73,6 +81,80 @@ type Operation struct {
 	Credentials []string `json:"credentials"`
 	Effect      string   `json:"effect"`
 	MCP         *MCP     `json:"mcp,omitempty"`
+	// Request describes a write's body; it is absent on a read.
+	Request *Request `json:"request,omitempty"`
+	// CLI holds the command words and flag names the generator chose for this operation.
+	CLI *CLI `json:"cli,omitempty"`
+	// Wait is present on a write that starts work a client can wait for.
+	Wait *Wait `json:"wait,omitempty"`
+	// DestructiveWhenTarget makes a write destructive when its resolved target matches.
+	DestructiveWhenTarget *TargetCondition `json:"destructive-when-target,omitempty"`
+}
+
+// Request describes the body of a write. An empty Request is a write that takes no body.
+type Request struct {
+	// MediaType is the body's content type; empty when the write takes no body.
+	MediaType string `json:"media-type,omitempty"`
+	// Schema is the body's schema, a {"$ref": "#/schemas/<name>"} or inline.
+	Schema json.RawMessage `json:"schema,omitempty"`
+	// SchemaSource is "type" when the schema is the Go type the server decodes, and "example"
+	// when it is the shape of one accepted request, which may omit accepted members.
+	SchemaSource string `json:"schema-source,omitempty"`
+	// Fields are the members a client can set one by one.
+	Fields []Field `json:"fields,omitempty"`
+	// Constants are members a client fills in itself, such as the JSON:API data.type.
+	Constants []Constant `json:"constants,omitempty"`
+}
+
+// Field is one settable body member.
+type Field struct {
+	// Flag is the command-line flag name, without dashes.
+	Flag string `json:"flag"`
+	// Pointer is the member's JSON pointer in the body.
+	Pointer string `json:"pointer"`
+	// Type is the schema type: string, integer, number, boolean, object or array.
+	Type        string `json:"type"`
+	Required    bool   `json:"required,omitempty"`
+	Description string `json:"description,omitempty"`
+	// DestructiveWhen is the JSON value that makes a write destructive for the call whose body
+	// holds it at Pointer (#951).
+	DestructiveWhen json.RawMessage `json:"destructive-when,omitempty"`
+}
+
+// TargetCondition makes a write destructive for the call whose target, read through the read at
+// the operation's path cut after its last path parameter, holds Value at Pointer (#951).
+type TargetCondition struct {
+	Pointer string          `json:"pointer"`
+	Value   json.RawMessage `json:"value"`
+}
+
+// Constant is a body member with a fixed value.
+type Constant struct {
+	Pointer string `json:"pointer"`
+	Value   string `json:"value"`
+}
+
+// CLI is how a command line presents an operation.
+type CLI struct {
+	// Command is the command words, for example ["run", "apply"].
+	Command []string `json:"command"`
+	// Flags maps each input's name to its flag name, without dashes.
+	Flags map[string]string `json:"flags"`
+}
+
+// Wait describes how to wait for the work a write started.
+type Wait struct {
+	// Read is the key of the read that is polled.
+	Read string `json:"read"`
+	// Parameter is the read's path parameter that takes the started resource's ID.
+	Parameter string `json:"parameter"`
+	// Attribute is the status attribute of the polled resource.
+	Attribute string   `json:"attribute"`
+	Success   []string `json:"success"`
+	Failure   []string `json:"failure"`
+	// StopWhenConfirmable ends the wait with success when actions.is-confirmable is true: a
+	// run that waits for its apply to be confirmed.
+	StopWhenConfirmable bool `json:"stop-when-confirmable,omitempty"`
 }
 
 // Input is a path or query parameter.

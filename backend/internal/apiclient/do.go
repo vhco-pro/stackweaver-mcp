@@ -3,16 +3,19 @@
 package apiclient
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/url"
+	"path"
 	"regexp"
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/michielvha/stackweaver/backend/internal/apiclient/catalogue"
 )
@@ -134,11 +137,14 @@ func (c *Client) buildURL(op catalogue.Operation, in Inputs) (*url.URL, error) {
 	}
 
 	u := *c.origin
-	path, err := url.PathUnescape(escaped)
+	decoded, err := url.PathUnescape(escaped)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %s", ErrBadPathParameter, err)
 	}
-	u.Path, u.RawPath = path, escaped
+	if !strings.HasPrefix(decoded, "/api/v2/") || path.Clean(decoded) != decoded {
+		return nil, ErrConfinement
+	}
+	u.Path, u.RawPath = decoded, escaped
 	u.RawQuery = query.Encode()
 	return &u, nil
 }
@@ -225,14 +231,31 @@ func matchesTemplate(path, template string) bool {
 	return true
 }
 
-// send performs the request, retrying a read as configured, and maps the answer. Each attempt
-// is counted against budget when one is given.
+// send performs a read, retrying it as configured, and maps the answer. Each attempt is counted
+// against budget when one is given.
 func (c *Client) send(ctx context.Context, op catalogue.Operation, u *url.URL, budget *int) (*Response, error) {
+	return c.exec(ctx, op, u, budget, outgoing{method: http.MethodGet}, retryable)
+}
+
+// outgoing is what one call sends besides its URL.
+type outgoing struct {
+	method      string
+	body        []byte
+	contentType string
+}
+
+// exec runs the final URL check, takes the token, and sends the call until it succeeds or may not
+// be retried. retry decides, per failure, whether another attempt may follow and after how long.
+func (c *Client) exec(ctx context.Context, op catalogue.Operation, u *url.URL, budget *int, out outgoing, retry func(error) (time.Duration, bool)) (*Response, error) {
 	if c.mutateURL != nil {
 		c.mutateURL(u)
 	}
 	if err := c.confine(op, u); err != nil {
 		return nil, err
+	}
+	token, err := c.currentToken(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", op.Key, err)
 	}
 	var lastErr error
 	for attempt := 0; attempt <= c.retries; attempt++ {
@@ -242,13 +265,13 @@ func (c *Client) send(ctx context.Context, op catalogue.Operation, u *url.URL, b
 			}
 			*budget--
 		}
-		resp, err := c.once(ctx, op, u)
+		resp, err := c.once(ctx, op, u, out, token)
 		if err == nil {
 			return resp, nil
 		}
 		lastErr = err
-		wait, retry := retryable(err)
-		if !retry || attempt == c.retries {
+		wait, again := retry(err)
+		if !again || attempt == c.retries {
 			break
 		}
 		if err := c.sleep(ctx, wait); err != nil {
@@ -258,42 +281,67 @@ func (c *Client) send(ctx context.Context, op catalogue.Operation, u *url.URL, b
 	return nil, lastErr
 }
 
-func (c *Client) once(ctx context.Context, op catalogue.Operation, u *url.URL) (*Response, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
+func (c *Client) once(ctx context.Context, op catalogue.Operation, u *url.URL, out outgoing, token string) (*Response, error) {
+	var body io.Reader
+	if out.body != nil {
+		body = bytes.NewReader(out.body)
+	}
+	req, err := http.NewRequestWithContext(ctx, out.method, u.String(), body)
 	if err != nil {
 		return nil, fmt.Errorf("%s: building the request: %w", op.Key, err)
 	}
-	req.Header.Set("Accept", op.Response.MediaType)
+	if op.Response.MediaType != "" {
+		req.Header.Set("Accept", op.Response.MediaType)
+	}
+	if out.contentType != "" {
+		req.Header.Set("Content-Type", out.contentType)
+	}
 	// The token is attached last, after every check has passed.
-	req.Header.Set("Authorization", "Bearer "+c.token)
+	req.Header.Set("Authorization", "Bearer "+token)
 
+	// A read the caller cancelled or that ran out of time is that, and is not retried. A write cut
+	// short may have reached the server, so it stays a transport failure and Send reports its
+	// outcome as unknown.
+	failed := func(err error, received bool) error {
+		if cause := ctx.Err(); cause != nil && out.method == http.MethodGet {
+			return fmt.Errorf("%s: %w", op.Key, cause)
+		}
+		return &TransportError{Key: op.Key, err: scrub(token, err.Error()), cause: err, received: received}
+	}
 	resp, err := c.http.Do(req)
 	if err != nil {
-		return nil, c.transportError(ctx, op.Key, err)
+		return nil, failed(err, false)
 	}
 	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode >= 300 && resp.StatusCode < 400 {
 		return nil, fmt.Errorf("%s: HTTP %d: %w", op.Key, resp.StatusCode, ErrRedirect)
 	}
-	body, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes+1))
+	respBody, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes+1))
 	if err != nil {
-		return nil, c.transportError(ctx, op.Key, err)
+		return nil, failed(err, true)
 	}
-	if len(body) > maxResponseBytes {
+	if len(respBody) > maxResponseBytes {
 		return nil, fmt.Errorf("%s: %w (limit %d bytes)", op.Key, ErrResponseTooLarge, maxResponseBytes)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
-		return nil, c.apiError(op.Key, resp, body)
+		return nil, apiError(op.Key, resp, respBody, token)
 	}
-	return &Response{Status: resp.StatusCode, MediaType: resp.Header.Get("Content-Type"), Header: resp.Header, Body: body}, nil
+	return &Response{Status: resp.StatusCode, MediaType: resp.Header.Get("Content-Type"), Header: resp.Header, Body: respBody}, nil
 }
 
-// transportError is a request without an answer: the caller's own deadline or cancel, which is
-// not retried, or a failure to reach the API.
-func (c *Client) transportError(ctx context.Context, key string, err error) error {
-	if cause := ctx.Err(); cause != nil {
-		return fmt.Errorf("%s: %w", key, cause)
+// currentToken is the token for the next call: TokenFunc's when set, else the configured one.
+func (c *Client) currentToken(ctx context.Context) (string, error) {
+	token := c.token
+	if c.tokenFunc != nil {
+		t, err := c.tokenFunc(ctx)
+		if err != nil {
+			return "", fmt.Errorf("getting the API token: %w", err)
+		}
+		token = t
 	}
-	return &TransportError{Key: key, err: c.scrub(err.Error())}
+	if token == "" {
+		return "", ErrNoToken
+	}
+	return token, nil
 }

@@ -51,6 +51,15 @@ type Config struct {
 	Retries *int
 	// Timeout bounds every request, the catalogue load included; zero means DefaultTimeout.
 	Timeout time.Duration
+	// TokenFunc, when set, supplies the token before each request in place of Token, so a
+	// short-lived token can be renewed during a long call sequence (#951).
+	TokenFunc func(context.Context) (string, error)
+	// AllowWrites lets Send send writes. A client that only reads, such as the MCP adapter, never
+	// sets it (#951).
+	AllowWrites bool
+	// Sleep replaces the wait between retries and polls, for tests and callers with their own
+	// clock. Nil means a timer that ends with the context.
+	Sleep func(context.Context, time.Duration) error
 	// Transport replaces the default transport, for tests and proxies. New refuses an
 	// *http.Transport that turns TLS verification off, but it cannot see inside a RoundTripper
 	// that wraps one, and the token travels through whatever transport is given. A custom
@@ -63,6 +72,8 @@ type Config struct {
 type Client struct {
 	origin      *url.URL
 	token       string
+	tokenFunc   func(context.Context) (string, error)
+	allowWrites bool
 	http        *http.Client
 	cacheDir    string
 	maxRequests int
@@ -81,9 +92,6 @@ func New(cfg Config) (*Client, error) {
 	origin, err := ParseOrigin(cfg.Origin)
 	if err != nil {
 		return nil, err
-	}
-	if cfg.Token == "" {
-		return nil, errors.New("an API token is required")
 	}
 	transport := cfg.Transport
 	if t, ok := transport.(*http.Transport); ok && t.TLSClientConfig != nil && t.TLSClientConfig.InsecureSkipVerify {
@@ -132,9 +140,15 @@ func New(cfg Config) (*Client, error) {
 	if cfg.Retries != nil {
 		retries = max(*cfg.Retries, 0)
 	}
+	sleep := sleepContext
+	if cfg.Sleep != nil {
+		sleep = cfg.Sleep
+	}
 	return &Client{
-		origin: origin,
-		token:  cfg.Token,
+		origin:      origin,
+		token:       cfg.Token,
+		tokenFunc:   cfg.TokenFunc,
+		allowWrites: cfg.AllowWrites,
 		http: &http.Client{
 			Transport: transport,
 			Timeout:   timeout,
@@ -145,7 +159,7 @@ func New(cfg Config) (*Client, error) {
 		cacheDir:    cacheDir,
 		maxRequests: maxRequests,
 		retries:     retries,
-		sleep:       sleepContext,
+		sleep:       sleep,
 	}, nil
 }
 

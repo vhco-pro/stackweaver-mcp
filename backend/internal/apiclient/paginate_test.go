@@ -341,6 +341,15 @@ func TestTypedErrorsPerStatus(t *testing.T) {
 	}
 }
 
+// A refused write must not be reported as a refused read: the text names no kind of access.
+func TestForbiddenTextFitsReadsAndWrites(t *testing.T) {
+	err := &APIError{Key: "post-api-v2-runs-id-actions-apply", Status: http.StatusForbidden, Title: "Forbidden"}
+	const want = "post-api-v2-runs-id-actions-apply: HTTP 403: this token is not permitted to do that: Forbidden"
+	if got := err.Error(); got != want {
+		t.Fatalf("Error() = %q, want %q", got, want)
+	}
+}
+
 func TestRetriesAreBounded(t *testing.T) {
 	cases := []struct {
 		name     string

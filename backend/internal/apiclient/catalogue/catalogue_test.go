@@ -105,7 +105,7 @@ func TestDecodeToleratesUnknownMembers(t *testing.T) {
 	ops, _ := doc["operations"].([]any)
 	op, _ := ops[0].(map[string]any)
 	op["request"] = map[string]any{"media-type": "application/vnd.api+json"}
-	op["wait"] = "run-status"
+	op["x-future-member"] = "run-status"
 	doc["fingerprint"] = ""
 
 	// The newer writer's canonical bytes: sorted keys, two-space indent, no HTML escaping,
