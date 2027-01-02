@@ -15,7 +15,7 @@ import (
 // Classes of an API refusal, for errors.Is on an *APIError.
 var (
 	ErrUnauthorized = errors.New("stackweaver rejected the token: it is invalid, expired or revoked")
-	ErrForbidden    = errors.New("this token is not permitted to read that resource")
+	ErrForbidden    = errors.New("this token is not permitted to do that")
 	ErrNotFound     = errors.New("not found, or not visible to this token")
 	ErrRateLimited  = errors.New("stackweaver is rate limiting this token")
 	ErrServer       = errors.New("stackweaver could not answer; nothing was changed")
@@ -79,6 +79,10 @@ func (e *APIError) Is(target error) bool {
 type TransportError struct {
 	Key string
 	err string
+	// cause is the transport's own error, kept to tell a refused dial from a lost answer.
+	cause error
+	// received is set when the answer had begun to arrive.
+	received bool
 }
 
 func (e *TransportError) Error() string {
@@ -88,7 +92,7 @@ func (e *TransportError) Error() string {
 // Is matches a transport failure as ErrServer: nothing was changed.
 func (e *TransportError) Is(target error) bool { return target == ErrServer }
 
-func (c *Client) apiError(key string, resp *http.Response, body []byte) *APIError {
+func apiError(key string, resp *http.Response, body []byte, token string) *APIError {
 	e := &APIError{Key: key, Status: resp.StatusCode}
 	if ra := resp.Header.Get("Retry-After"); ra != "" {
 		if secs, err := strconv.Atoi(strings.TrimSpace(ra)); err == nil && secs >= 0 {
@@ -103,17 +107,17 @@ func (c *Client) apiError(key string, resp *http.Response, body []byte) *APIErro
 		} `json:"errors"`
 	}
 	if json.Unmarshal(body, &doc) == nil && len(doc.Errors) > 0 {
-		e.Code = c.scrub(doc.Errors[0].Code)
-		e.Title = c.scrub(doc.Errors[0].Title)
-		e.Detail = c.scrub(doc.Errors[0].Detail)
+		e.Code = scrub(token, doc.Errors[0].Code)
+		e.Title = scrub(token, doc.Errors[0].Title)
+		e.Detail = scrub(token, doc.Errors[0].Detail)
 	}
 	return e
 }
 
 // scrub removes the token from text that came from the network or the transport.
-func (c *Client) scrub(s string) string {
-	if c.token == "" {
+func scrub(token, s string) string {
+	if token == "" {
 		return s
 	}
-	return strings.ReplaceAll(s, c.token, "[token]")
+	return strings.ReplaceAll(s, token, "[token]")
 }
